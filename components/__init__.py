@@ -1,5 +1,6 @@
 """UI component package for DocuMind AI."""
 
+from components.auth_ui import clear_auth_session, render_auth_page, store_auth_session
 from components.chat_interface import render_chat_interface
 from components.dashboard import render_dashboard
 from components.document_viewer import (
@@ -14,6 +15,9 @@ from components.sidebar import NAV_PAGES, render_sidebar
 
 __all__ = [
     "NAV_PAGES",
+    "clear_auth_session",
+    "render_auth_page",
+    "store_auth_session",
     "render_sidebar",
     "render_dashboard",
     "render_chat_interface",

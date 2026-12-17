@@ -3,12 +3,13 @@
 import html
 import logging
 import time
+from typing import Any
 import uuid
 
 import streamlit as st
 
 from config.settings import Settings
-from database.db import DatabaseError, DatabaseManager
+from database.db import DatabaseError
 from services.gemini_service import GeminiError, GeminiService
 from services.retriever import TFIDFRetriever
 from utils.validators import ValidationError, validate_user_question
@@ -30,7 +31,7 @@ SAMPLE_QUESTIONS: list[str] = [
 ]
 
 
-def render_chat_interface(settings: Settings, db: DatabaseManager) -> None:
+def render_chat_interface(settings: Settings, db: Any) -> None:
     """Render the RAG-powered conversational Q&A assistant."""
     st.markdown(
         """

@@ -2,10 +2,11 @@
 
 import html
 
+from typing import Any
+
 import pandas as pd
 import streamlit as st
 
-from database.db import DatabaseManager
 from utils.helpers import format_file_size
 
 
@@ -15,7 +16,7 @@ def _navigate_to(page_name: str) -> None:
     st.rerun()
 
 
-def render_dashboard(db: DatabaseManager) -> None:
+def render_dashboard(db: Any) -> None:
     """Render the SaaS Dashboard with real database metrics and charts."""
     st.markdown(
         """

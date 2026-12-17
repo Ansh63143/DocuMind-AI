@@ -170,11 +170,24 @@ pip install -r requirements.txt
 2. Open **Get API key** and create a new API key.
 3. Copy `.env.example` to `.env` (or edit the existing `.env` file) and paste your key:
 
+## Supabase Multi-User Setup (PostgreSQL, Auth, RLS & Private Storage)
+
+DocuMind AI uses **Supabase** for multi-user email/password authentication, PostgreSQL persistence with strict Row Level Security (RLS), and private per-user PDF storage.
+
+1. Open your **Supabase Dashboard → SQL Editor** and execute [database/schema.sql](database/schema.sql). This creates:
+   - Tables: `documents`, `document_chunks`, `chat_history`, `quiz_questions`, `assessment_results` (each with `user_id` + `ON DELETE CASCADE`)
+   - Strict RLS policies (`auth.uid() = user_id` and parent-document ownership checks)
+   - Private Storage bucket `documents-private` (`public = false`) with per-user folder policies (`<user_id>/...`)
+2. Add your Supabase Project URL and **Publishable Key** (never use the `service_role` key in client code) to `.env`:
+
 ```env
 GEMINI_API_KEY=your_actual_api_key_here
 GEMINI_MODEL=gemini-3.8-flash
 GEMINI_TIMEOUT_SECONDS=30
 GEMINI_MAX_RETRIES=2
+SUPABASE_URL=https://your-project-id.supabase.co
+SUPABASE_KEY=sb_publishable_your_key_here
+SUPABASE_BUCKET=documents-private
 DATABASE_PATH=database/documind.db
 MAX_UPLOAD_MB=15
 CHUNK_SIZE=800
@@ -182,7 +195,9 @@ CHUNK_OVERLAP=120
 TOP_K_CHUNKS=4
 ```
 
-> **Security Note:** `.env` and `.streamlit/secrets.toml` are listed in `.gitignore` so your API key is never committed to GitHub.
+3. **Migrating existing local SQLite data:** After signing in to DocuMind AI, open **Settings → Migrate Existing Local SQLite Data** and click **Migrate Local SQLite Data to My Account**. This copies your existing documents, chunks, chat history, quizzes, assessment results, and local PDFs into your private Supabase account without deleting your local SQLite database or local PDFs.
+
+> **Security Note:** `.env` and `.streamlit/secrets.toml` are listed in `.gitignore` so your API keys are never committed to GitHub.
 
 ---
 
@@ -195,9 +210,12 @@ TOP_K_CHUNKS=4
    ```toml
    GEMINI_API_KEY = "your_actual_api_key_here"
    GEMINI_MODEL = "gemini-3.5-flash-lite"
+   SUPABASE_URL = "https://your-project-id.supabase.co"
+   SUPABASE_KEY = "sb_publishable_your_key_here"
+   SUPABASE_BUCKET = "documents-private"
    ```
    *(DocuMind AI automatically checks both `.env`/OS environment variables and `st.secrets`.)*
-5. Click **Deploy**. Note that Streamlit Community Cloud uses ephemeral container storage for local SQLite files and uploaded PDFs across restarts.
+5. Click **Deploy**.
 
 ---
 

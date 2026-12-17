@@ -1,6 +1,7 @@
 """Service layer package for DocuMind AI."""
 
 from services.assessment_service import AssessmentService, DocumentAssessmentReport
+from services.auth_service import AuthError, AuthService, AuthenticatedSession
 from services.gemini_service import (
     GeminiAuthError,
     GeminiConfigError,
@@ -29,6 +30,9 @@ from services.text_chunker import TextChunk, chunk_document_pages
 
 __all__ = [
     "AssessmentService",
+    "AuthError",
+    "AuthService",
+    "AuthenticatedSession",
     "DocumentAssessmentReport",
     "GeminiAuthError",
     "GeminiConfigError",

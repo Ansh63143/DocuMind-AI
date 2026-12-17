@@ -1,9 +1,12 @@
-"""Sidebar navigation and status indicator component."""
+"""Sidebar navigation, user account controls, and status indicator component."""
+
+import html
 
 import streamlit as st
 
+from components.auth_ui import clear_auth_session
 from config.settings import Settings
-from database.db import DatabaseManager
+from services.auth_service import AuthService
 
 NAV_PAGES: list[str] = [
     "Dashboard",
@@ -28,8 +31,8 @@ NAV_ICONS: dict[str, str] = {
 }
 
 
-def render_sidebar(settings: Settings, db: DatabaseManager) -> str:
-    """Render the DocuMind AI sidebar and return the selected page name."""
+def render_sidebar(settings: Settings, db: object, user_email: str = "") -> str:
+    """Render the DocuMind AI sidebar, account controls, and return selected page."""
     if "current_page" not in st.session_state:
         st.session_state["current_page"] = "Dashboard"
 
@@ -46,6 +49,22 @@ def render_sidebar(settings: Settings, db: DatabaseManager) -> str:
             """,
             unsafe_allow_html=True,
         )
+
+        if user_email:
+            st.markdown(
+                f"<div style='font-size:0.82rem; color:#1E3A8A; margin-bottom:0.5rem;'>"
+                f"Signed in as <strong>{html.escape(user_email)}</strong></div>",
+                unsafe_allow_html=True,
+            )
+            if st.button("🚪 Sign Out", use_container_width=True):
+                if settings.has_supabase_config:
+                    AuthService(settings.supabase_url, settings.supabase_key).sign_out(
+                        st.session_state.get("auth_access_token", ""),
+                        st.session_state.get("auth_refresh_token", ""),
+                    )
+                clear_auth_session()
+                st.rerun()
+            st.divider()
 
         selected = st.radio(
             "Navigation",
@@ -66,15 +85,15 @@ def render_sidebar(settings: Settings, db: DatabaseManager) -> str:
         )
         db_ok, _ = db.check_connection()
         db_badge = (
-            '<span class="dm-status-ok">SQLite Connected</span>'
-            if db_ok
-            else '<span class="dm-status-warn">DB Issue</span>'
+            '<span class="dm-status-ok">Supabase RLS Connected</span>'
+            if db_ok and settings.has_supabase_config
+            else ('<span class="dm-status-ok">DB Connected</span>' if db_ok else '<span class="dm-status-warn">DB Issue</span>')
         )
 
         st.markdown(
             f"""
             <div style="font-size: 0.8rem; color: #475569; line-height: 1.8;">
-                <div><strong>Model:</strong> <code>{settings.gemini_model}</code></div>
+                <div><strong>Model:</strong> <code>{html.escape(settings.gemini_model)}</code></div>
                 <div style="margin-top: 0.35rem;">{api_badge}</div>
                 <div style="margin-top: 0.35rem;">{db_badge}</div>
             </div>

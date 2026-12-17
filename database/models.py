@@ -1,4 +1,4 @@
-"""Dataclass models representing SQLite database records."""
+"""Dataclass models representing database records for SQLite and Supabase PostgreSQL."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +19,8 @@ class DocumentRecord:
     author: str = ""
     upload_path: str = ""
     created_at: str = ""
+    user_id: str = ""
+    storage_path: str = ""
 
 
 @dataclass
@@ -32,6 +34,7 @@ class DocumentChunkRecord:
     content: str
     char_count: int
     created_at: str = ""
+    user_id: str = ""
 
 
 @dataclass
@@ -45,6 +48,7 @@ class ChatMessageRecord:
     message: str
     source_pages: list[int] = field(default_factory=list)
     created_at: str = ""
+    user_id: str = ""
 
 
 @dataclass
@@ -61,11 +65,12 @@ class QuizQuestionRecord:
     explanation: str
     source_page: int | None = None
     created_at: str = ""
+    user_id: str = ""
 
 
 @dataclass
 class AssessmentResultRecord:
-    """Represents an evaluated quiz submission stored in SQLite."""
+    """Represents an evaluated quiz submission."""
 
     id: str
     quiz_id: str
@@ -77,3 +82,4 @@ class AssessmentResultRecord:
     improvement_topics: list[str] = field(default_factory=list)
     answers: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = ""
+    user_id: str = ""

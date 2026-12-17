@@ -1,6 +1,6 @@
-"""Database package for DocuMind AI."""
+"""Database package for DocuMind AI (SQLite & Supabase PostgreSQL)."""
 
-from database.db import DatabaseManager, get_db_manager
+from database.db import DatabaseError, DatabaseManager, get_db_manager
 from database.models import (
     AssessmentResultRecord,
     ChatMessageRecord,
@@ -8,9 +8,12 @@ from database.models import (
     DocumentRecord,
     QuizQuestionRecord,
 )
+from database.supabase_db import SupabaseDatabaseManager
 
 __all__ = [
+    "DatabaseError",
     "DatabaseManager",
+    "SupabaseDatabaseManager",
     "get_db_manager",
     "DocumentRecord",
     "DocumentChunkRecord",

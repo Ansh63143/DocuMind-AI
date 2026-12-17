@@ -82,6 +82,9 @@ class Settings:
     top_k_chunks: int
     gemini_timeout_seconds: int = 30
     gemini_max_retries: int = 2
+    supabase_url: str = ""
+    supabase_key: str = ""
+    supabase_bucket: str = "documents-private"
 
     @property
     def max_upload_bytes(self) -> int:
@@ -93,6 +96,18 @@ class Settings:
         """Return True if a non-placeholder Gemini API key is configured."""
         key = self.gemini_api_key.strip()
         return bool(key) and key != "your_api_key_here"
+
+    @property
+    def has_supabase_config(self) -> bool:
+        """Return True if non-placeholder Supabase URL and Publishable Key are configured."""
+        url = self.supabase_url.strip()
+        key = self.supabase_key.strip()
+        return (
+            bool(url)
+            and bool(key)
+            and "your-project-id" not in url
+            and "your_key_here" not in key
+        )
 
 
 def get_settings() -> Settings:
@@ -122,4 +137,7 @@ def get_settings() -> Settings:
         top_k_chunks=_parse_int("TOP_K_CHUNKS", default=4, minimum=1),
         gemini_timeout_seconds=_parse_int("GEMINI_TIMEOUT_SECONDS", default=30, minimum=5),
         gemini_max_retries=min(_parse_int("GEMINI_MAX_RETRIES", default=2, minimum=0), 2),
+        supabase_url=_get_env_or_secret("SUPABASE_URL", ""),
+        supabase_key=_get_env_or_secret("SUPABASE_KEY", ""),
+        supabase_bucket=_get_env_or_secret("SUPABASE_BUCKET", "documents-private") or "documents-private",
     )

@@ -2,6 +2,7 @@
 
 import html
 from pathlib import Path
+from typing import Any
 import uuid
 
 import pandas as pd
@@ -9,7 +10,9 @@ import streamlit as st
 
 from config.settings import Settings
 from database.db import DatabaseError, DatabaseManager
+from database.migrate_sqlite_to_supabase import migrate_sqlite_to_supabase
 from database.models import DocumentChunkRecord, DocumentRecord
+from database.supabase_db import SupabaseDatabaseManager
 from services.assessment_service import AssessmentService
 from services.gemini_service import GeminiError, GeminiService
 from services.pdf_processor import PDFProcessingError, ScannedPDFError, extract_text_from_pdf
@@ -20,13 +23,13 @@ from utils.helpers import format_file_size, sanitize_filename
 from utils.validators import ValidationError, compute_file_hash, validate_pdf_file
 
 
-def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
-    """Render Module 1: Multi-PDF upload, validation, extraction, and chunking."""
+def render_upload_page(settings: Settings, db: Any) -> None:
+    """Render Module 1: Multi-PDF upload, validation, private storage, extraction, and chunking."""
     st.markdown(
         """
         <div class="dm-page-header">
             <h1>Upload Documents</h1>
-            <p>Upload one or more PDF documents to extract text, preserve page numbers, and index for RAG.</p>
+            <p>Upload one or more PDF documents to extract text, store privately, and index for RAG.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -59,7 +62,10 @@ def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
         st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
 
         if st.button("⚙️ Process Documents", type="primary", use_container_width=True):
-            settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+            is_supabase = isinstance(db, SupabaseDatabaseManager)
+            if not is_supabase:
+                settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+
             progress = st.progress(0, text="Starting PDF processing...")
             total = len(uploaded_files)
 
@@ -69,6 +75,7 @@ def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
                     text=f"Processing {uploaded.name} ({idx}/{total})...",
                 )
                 file_bytes = uploaded.getvalue()
+                uploaded_storage_path = ""
 
                 try:
                     validate_pdf_file(
@@ -99,8 +106,17 @@ def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
                     doc_id = str(uuid.uuid4())
                     safe_name = sanitize_filename(uploaded.name)
                     stored_filename = f"{doc_id[:8]}_{safe_name}"
-                    stored_path = settings.uploads_dir / stored_filename
-                    stored_path.write_bytes(file_bytes)
+
+                    if is_supabase:
+                        uploaded_storage_path = db.build_storage_path(doc_id, safe_name)
+                        db.upload_pdf_to_storage(uploaded_storage_path, file_bytes)
+                        storage_ref = uploaded_storage_path
+                        user_id = db.user_id
+                    else:
+                        stored_path = settings.uploads_dir / stored_filename
+                        stored_path.write_bytes(file_bytes)
+                        storage_ref = str(stored_path)
+                        user_id = ""
 
                     doc_record = DocumentRecord(
                         id=doc_id,
@@ -112,7 +128,9 @@ def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
                         chunk_count=len(chunks),
                         title=extracted.title,
                         author=extracted.author,
-                        upload_path=str(stored_path),
+                        upload_path=storage_ref,
+                        user_id=user_id,
+                        storage_path=storage_ref,
                     )
                     chunk_records = [
                         DocumentChunkRecord(
@@ -122,6 +140,7 @@ def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
                             page_number=c.page_number,
                             content=c.content,
                             char_count=c.char_count,
+                            user_id=user_id,
                         )
                         for c in chunks
                     ]
@@ -138,20 +157,24 @@ def render_upload_page(settings: Settings, db: DatabaseManager) -> None:
                 except PDFProcessingError as exc:
                     st.error(f"**{uploaded.name}**: {exc}")
                 except DatabaseError as exc:
+                    if is_supabase and uploaded_storage_path:
+                        db.delete_pdf_from_storage(uploaded_storage_path)
                     st.error(f"Database error while saving **{uploaded.name}**: {exc}")
                 except Exception:
+                    if is_supabase and uploaded_storage_path:
+                        db.delete_pdf_from_storage(uploaded_storage_path)
                     st.error(f"An unexpected error occurred while processing **{uploaded.name}**.")
 
             progress.progress(100, text="Processing complete.")
 
 
-def render_document_library_page(db: DatabaseManager) -> None:
-    """Render Document Library: view metadata, inspect extracted chunks, or delete documents."""
+def render_document_library_page(db: Any) -> None:
+    """Render Document Library: view metadata, inspect chunks, download private PDFs, or delete."""
     st.markdown(
         """
         <div class="dm-page-header">
             <h1>Document Library</h1>
-            <p>Browse uploaded PDFs, inspect extracted page chunks, or remove documents from storage.</p>
+            <p>Browse your private PDFs, inspect extracted page chunks, or remove documents from storage.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -177,10 +200,12 @@ def render_document_library_page(db: DatabaseManager) -> None:
     )
     st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
+    is_supabase = isinstance(db, SupabaseDatabaseManager)
+
     st.subheader("Manage Documents")
     for doc in documents:
         with st.expander(f"📄 {doc.original_name}  •  {doc.page_count} pages  •  {format_file_size(doc.file_size_bytes)}"):
-            meta_col1, meta_col2, action_col = st.columns([2, 2, 1])
+            meta_col1, meta_col2, action_col = st.columns([2, 2, 1.2])
             with meta_col1:
                 st.write(f"**Document ID:** `{doc.id[:12]}...`")
                 st.write(f"**Title:** {doc.title or 'Not specified'}")
@@ -190,8 +215,27 @@ def render_document_library_page(db: DatabaseManager) -> None:
                 st.write(f"**Indexed Chunks:** {doc.chunk_count}")
                 st.write(f"**Uploaded:** {doc.created_at} UTC")
             with action_col:
+                if is_supabase and doc.storage_path:
+                    if st.button("⬇️ Prepare PDF", key=f"prep_{doc.id}", use_container_width=True):
+                        try:
+                            pdf_bytes = db.download_pdf_from_storage(doc.storage_path)
+                            st.session_state[f"dl_bytes_{doc.id}"] = pdf_bytes
+                        except DatabaseError as exc:
+                            st.error(str(exc))
+
+                    cached_bytes = st.session_state.get(f"dl_bytes_{doc.id}")
+                    if cached_bytes:
+                        st.download_button(
+                            "💾 Download PDF",
+                            data=cached_bytes,
+                            file_name=doc.original_name,
+                            mime="application/pdf",
+                            key=f"dl_btn_{doc.id}",
+                            use_container_width=True,
+                        )
+
                 if st.button("🗑️ Delete", key=f"del_{doc.id}", use_container_width=True):
-                    if doc.upload_path:
+                    if not is_supabase and doc.upload_path:
                         file_path = Path(doc.upload_path)
                         if file_path.exists():
                             try:
@@ -199,6 +243,7 @@ def render_document_library_page(db: DatabaseManager) -> None:
                             except OSError:
                                 pass
                     db.delete_document(doc.id)
+                    st.session_state.pop(f"dl_bytes_{doc.id}", None)
                     st.success(f"Deleted {doc.original_name}.")
                     st.rerun()
 
@@ -213,7 +258,7 @@ def render_document_library_page(db: DatabaseManager) -> None:
                     st.caption(html.escape(ch.content[:350] + ("..." if len(ch.content) > 350 else "")))
 
 
-def render_summary_page(settings: Settings, db: DatabaseManager) -> None:
+def render_summary_page(settings: Settings, db: Any) -> None:
     """Render Module 4: Multi-mode AI Document Summary."""
     st.markdown(
         """
@@ -231,7 +276,7 @@ def render_summary_page(settings: Settings, db: DatabaseManager) -> None:
         return
 
     if not settings.has_api_key:
-        st.warning("Gemini API key is missing. Add `GEMINI_API_KEY` to `.env` to generate summaries.")
+        st.warning("Gemini API key is missing. Add `GEMINI_API_KEY` to `.env` or Streamlit Secrets to generate summaries.")
 
     doc_map = {doc.id: doc for doc in documents}
     col1, col2 = st.columns(2)
@@ -254,7 +299,12 @@ def render_summary_page(settings: Settings, db: DatabaseManager) -> None:
         doc = doc_map[selected_doc_id]
         with st.spinner(f"Generating {selected_mode} for {doc.original_name}..."):
             try:
-                gemini = GeminiService(api_key=settings.gemini_api_key, model=settings.gemini_model)
+                gemini = GeminiService(
+                    api_key=settings.gemini_api_key,
+                    model=settings.gemini_model,
+                    timeout_seconds=settings.gemini_timeout_seconds,
+                    max_retries=settings.gemini_max_retries,
+                )
                 service = SummaryService(gemini_service=gemini)
                 summary_text = service.generate_summary(
                     document_name=doc.original_name,
@@ -290,7 +340,7 @@ def render_summary_page(settings: Settings, db: DatabaseManager) -> None:
         )
 
 
-def render_quiz_page(settings: Settings, db: DatabaseManager) -> None:
+def render_quiz_page(settings: Settings, db: Any) -> None:
     """Render Modules 5 & 6: AI Quiz Generator and Python-based Answer Evaluation."""
     st.markdown(
         """
@@ -308,7 +358,7 @@ def render_quiz_page(settings: Settings, db: DatabaseManager) -> None:
         return
 
     if not settings.has_api_key:
-        st.warning("Gemini API key is missing. Add `GEMINI_API_KEY` to `.env` to generate quizzes.")
+        st.warning("Gemini API key is missing. Add `GEMINI_API_KEY` to `.env` or Streamlit Secrets to generate quizzes.")
 
     doc_map = {doc.id: doc for doc in documents}
 
@@ -332,7 +382,12 @@ def render_quiz_page(settings: Settings, db: DatabaseManager) -> None:
         chunks = db.get_chunks_for_document(selected_doc_id)
         with st.spinner(f"Creating {num_questions} {difficulty} MCQs from {doc.original_name}..."):
             try:
-                gemini = GeminiService(api_key=settings.gemini_api_key, model=settings.gemini_model)
+                gemini = GeminiService(
+                    api_key=settings.gemini_api_key,
+                    model=settings.gemini_model,
+                    timeout_seconds=settings.gemini_timeout_seconds,
+                    max_retries=settings.gemini_max_retries,
+                )
                 quiz_service = QuizService(gemini_service=gemini)
                 quiz_id, questions = quiz_service.generate_quiz(
                     document_id=doc.id,
@@ -342,6 +397,9 @@ def render_quiz_page(settings: Settings, db: DatabaseManager) -> None:
                     difficulty=difficulty,
                     max_page=doc.page_count,
                 )
+                if isinstance(db, SupabaseDatabaseManager):
+                    for q in questions:
+                        q.user_id = db.user_id
                 db.save_quiz_questions(questions)
                 st.session_state["active_quiz_id"] = quiz_id
                 st.session_state["active_quiz_doc_id"] = doc.id
@@ -365,7 +423,14 @@ def render_quiz_page(settings: Settings, db: DatabaseManager) -> None:
 
     latest_eval = st.session_state.get("latest_quiz_evaluation")
     if latest_eval and latest_eval.result_record.quiz_id == active_quiz_id:
-        _render_evaluation_breakdown(latest_eval.result_record.score_percentage, latest_eval.result_record.correct_count, latest_eval.result_record.total_questions, latest_eval.result_record.feedback, latest_eval.result_record.improvement_topics, latest_eval.result_record.answers)
+        _render_evaluation_breakdown(
+            latest_eval.result_record.score_percentage,
+            latest_eval.result_record.correct_count,
+            latest_eval.result_record.total_questions,
+            latest_eval.result_record.feedback,
+            latest_eval.result_record.improvement_topics,
+            latest_eval.result_record.answers,
+        )
         return
 
     with st.form(key=f"quiz_form_{active_quiz_id}"):
@@ -435,7 +500,7 @@ def _render_evaluation_breakdown(
             st.write(f"**Explanation:** {ans['explanation']}")
 
 
-def render_assessment_results_page(settings: Settings, db: DatabaseManager) -> None:
+def render_assessment_results_page(settings: Settings, db: Any) -> None:
     """Render Module 6 history and Module 7 AI Document Intelligence Assessment."""
     st.markdown(
         """
@@ -491,7 +556,7 @@ def render_assessment_results_page(settings: Settings, db: DatabaseManager) -> N
             return
 
         if not settings.has_api_key:
-            st.warning("Gemini API key is missing. Add `GEMINI_API_KEY` to `.env` to run this assessment.")
+            st.warning("Gemini API key is missing. Add `GEMINI_API_KEY` to `.env` or Streamlit Secrets to run this assessment.")
 
         doc_map = {doc.id: doc for doc in documents}
         selected_doc_id = st.selectbox(
@@ -506,7 +571,12 @@ def render_assessment_results_page(settings: Settings, db: DatabaseManager) -> N
             chunks = db.get_chunks_for_document(selected_doc_id)
             with st.spinner(f"Analyzing topics, terminology, and estimated complexity for {doc.original_name}..."):
                 try:
-                    gemini = GeminiService(api_key=settings.gemini_api_key, model=settings.gemini_model)
+                    gemini = GeminiService(
+                        api_key=settings.gemini_api_key,
+                        model=settings.gemini_model,
+                        timeout_seconds=settings.gemini_timeout_seconds,
+                        max_retries=settings.gemini_max_retries,
+                    )
                     service = AssessmentService(gemini_service=gemini)
                     report = service.assess_document(doc.original_name, chunks)
                     st.session_state["last_intel_report"] = report
@@ -550,13 +620,13 @@ def render_assessment_results_page(settings: Settings, db: DatabaseManager) -> N
             st.write(report.knowledge_assessment)
 
 
-def render_settings_page(settings: Settings, db: DatabaseManager) -> None:
-    """Render Settings: model info, RAG tuning, API status (masked), and DB health."""
+def render_settings_page(settings: Settings, db: Any) -> None:
+    """Render Settings: model info, RAG tuning, Supabase status, and non-destructive migration."""
     st.markdown(
         """
         <div class="dm-page-header">
             <h1>Settings &amp; System Status</h1>
-            <p>Inspect AI model configuration, tune RAG chunking/retrieval parameters, and verify database health.</p>
+            <p>Inspect AI model configuration, tune RAG parameters, and verify database/storage status.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -565,27 +635,48 @@ def render_settings_page(settings: Settings, db: DatabaseManager) -> None:
     col1, col2 = st.columns(2)
     with col1:
         st.subheader("AI & API Configuration")
-        api_status = "Configured (key loaded securely from .env)" if settings.has_api_key else "Not Configured"
+        api_status = "Configured (loaded securely from env/Secrets)" if settings.has_api_key else "Not Configured"
         st.write(f"**Active Gemini Model:** `{settings.gemini_model}`")
         st.write(f"**API Key Status:** {api_status}")
+        st.write(f"**API Timeout / Retries:** `{settings.gemini_timeout_seconds}s` / max `{settings.gemini_max_retries}` retries")
         st.write(f"**Max Upload Limit:** `{settings.max_upload_mb} MB`")
-        if not settings.has_api_key:
-            st.info(
-                "To enable Gemini features, open `.env`, set `GEMINI_API_KEY=your_actual_key`, "
-                "and restart Streamlit."
-            )
 
     with col2:
-        st.subheader("Database Status")
+        st.subheader("Database & Storage Status")
         db_ok, db_msg = db.check_connection()
-        st.write(f"**SQLite Status:** {'Connected' if db_ok else 'Error'} — {db_msg}")
-        st.write(f"**Database File:** `{settings.database_path.name}`")
+        st.write(f"**Backend Status:** {'Connected' if db_ok else 'Error'} — {db_msg}")
+        if isinstance(db, SupabaseDatabaseManager):
+            st.write(f"**Private Storage Bucket:** `{db.bucket_name}`")
         metrics = db.get_dashboard_metrics()
-        st.write(f"**Stored Documents:** {metrics['total_documents']} | **Total Chunks:** {metrics['total_chunks']}")
+        st.write(f"**Your Documents:** {metrics['total_documents']} | **Your Chunks:** {metrics['total_chunks']}")
+
+    # Non-destructive local SQLite -> Supabase migration tool
+    if isinstance(db, SupabaseDatabaseManager) and settings.database_path.exists():
+        local_sqlite = DatabaseManager(settings.database_path)
+        local_docs = local_sqlite.list_documents()
+        if local_docs:
+            st.divider()
+            st.subheader("Migrate Existing Local SQLite Data")
+            st.caption(
+                f"Found **{len(local_docs)}** document(s) in local `{settings.database_path.name}`. "
+                "Import them into your private Supabase account without deleting your local SQLite file or local PDFs."
+            )
+            if st.button("📦 Migrate Local SQLite Data to My Account", type="primary"):
+                with st.spinner("Migrating documents, chunks, chat history, quizzes, and PDFs..."):
+                    try:
+                        summary = migrate_sqlite_to_supabase(local_sqlite, db, upload_pdfs=True)
+                        st.success(
+                            f"Migration complete — Documents: {summary['documents_migrated']} "
+                            f"(skipped duplicates: {summary['documents_skipped_duplicate']}), "
+                            f"Chunks: {summary['chunks_migrated']}, Chats: {summary['chats_migrated']}, "
+                            f"Quizzes: {summary['quizzes_migrated']}, Results: {summary['results_migrated']}."
+                        )
+                    except DatabaseError as exc:
+                        st.error(str(exc))
 
     st.divider()
     st.subheader("RAG Pipeline Configuration (Session Overrides)")
-    st.caption("Defaults come from `.env`. Changes below apply immediately to new uploads and queries in this session.")
+    st.caption("Defaults come from `.env` / Streamlit Secrets. Changes apply to new uploads and queries in this session.")
 
     c1, c2, c3 = st.columns(3)
     with c1:
