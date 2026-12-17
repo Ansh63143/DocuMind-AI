@@ -1,0 +1,25 @@
+# Secrets & Local Config
+.env
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local SQLite Databases
+database/*.db
+database/*.db-shm
+database/*.db-wal
+*.sqlite
+*.sqlite3
+
+# Private Uploaded Documents
+uploads/*
+!uploads/.gitkeep
+
+# OS Artifacts
+.DS_Store
+Thumbs.db
