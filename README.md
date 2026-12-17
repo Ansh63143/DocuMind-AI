@@ -1,4 +1,10 @@
-# DocuMind AI — AI-Powered Document Intelligence & Assessment System
+# DocuMind AI
+
+### AI-Powered Document Intelligence & Assessment System
+
+[![Live Demo](https://img.shields.io/badge/Live-Demo-brightgreen?style=for-the-badge)](https://documind-aipowered.streamlit.app/)
+
+[![GitHub](https://img.shields.io/badge/GitHub-Repository-black?style=for-the-badge&logo=github)](https://github.com/Ansh63143/DocuMind-AI)
 
 DocuMind AI is a full-stack Python web application that enables users to upload PDF documents, index their contents with a local Retrieval-Augmented Generation (RAG) pipeline, ask grounded questions with page citations, generate multi-mode summaries, take AI-generated multiple-choice quizzes evaluated deterministically in Python, and review analytics backed by SQLite.
 
