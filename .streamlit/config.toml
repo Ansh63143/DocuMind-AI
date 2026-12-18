@@ -6,6 +6,14 @@ secondaryBackgroundColor = "#F8FAFC"
 textColor = "#0F172A"
 font = "sans serif"
 
+[client]
+toolbarMode = "minimal"
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false
+
 [server]
 headless = true
 maxUploadSize = 20
+enableStaticServing = true

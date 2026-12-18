@@ -82,9 +82,25 @@ class Settings:
     top_k_chunks: int
     gemini_timeout_seconds: int = 30
     gemini_max_retries: int = 2
+    gemini_embedding_model: str = "gemini-embedding-001"
     supabase_url: str = ""
     supabase_key: str = ""
     supabase_bucket: str = "documents-private"
+    auth_redirect_url: str = "https://documind-aipowered.streamlit.app/"
+    session_secret_key: str = ""
+    session_ttl_days: int = 7
+
+    @property
+    def effective_session_secret(self) -> str:
+        """Return server-side entropy used for encrypting persistent session cookies."""
+        if self.session_secret_key.strip():
+            return self.session_secret_key.strip()
+        parts = [
+            self.gemini_api_key.strip() if self.has_api_key else "",
+            self.supabase_url.strip(),
+            self.supabase_key.strip(),
+        ]
+        return "|".join(p for p in parts if p) or "documind-local-ephemeral-fallback"
 
     @property
     def max_upload_bytes(self) -> int:
@@ -137,7 +153,11 @@ def get_settings() -> Settings:
         top_k_chunks=_parse_int("TOP_K_CHUNKS", default=4, minimum=1),
         gemini_timeout_seconds=_parse_int("GEMINI_TIMEOUT_SECONDS", default=30, minimum=5),
         gemini_max_retries=min(_parse_int("GEMINI_MAX_RETRIES", default=2, minimum=0), 2),
+        gemini_embedding_model=_get_env_or_secret("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001") or "gemini-embedding-001",
         supabase_url=_get_env_or_secret("SUPABASE_URL", ""),
         supabase_key=_get_env_or_secret("SUPABASE_KEY", ""),
         supabase_bucket=_get_env_or_secret("SUPABASE_BUCKET", "documents-private") or "documents-private",
+        auth_redirect_url=_get_env_or_secret("AUTH_REDIRECT_URL", "https://documind-aipowered.streamlit.app/"),
+        session_secret_key=_get_env_or_secret("SESSION_SECRET_KEY", ""),
+        session_ttl_days=_parse_int("SESSION_TTL_DAYS", default=7, minimum=1),
     )

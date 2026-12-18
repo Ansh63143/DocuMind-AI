@@ -1,4 +1,4 @@
-"""Sidebar navigation, user account controls, and status indicator component."""
+"""Sidebar navigation, user profile card, and system status component."""
 
 import html
 
@@ -14,6 +14,7 @@ NAV_PAGES: list[str] = [
     "Document Library",
     "AI Document Assistant",
     "Document Summary",
+    "AI Flashcards",
     "Generate Quiz",
     "Assessment Results",
     "Settings",
@@ -25,6 +26,7 @@ NAV_ICONS: dict[str, str] = {
     "Document Library": "📚",
     "AI Document Assistant": "💬",
     "Document Summary": "📝",
+    "AI Flashcards": "🃏",
     "Generate Quiz": "🎯",
     "Assessment Results": "📈",
     "Settings": "⚙️",
@@ -32,7 +34,7 @@ NAV_ICONS: dict[str, str] = {
 
 
 def render_sidebar(settings: Settings, db: object, user_email: str = "") -> str:
-    """Render the DocuMind AI sidebar, account controls, and return selected page."""
+    """Render the DocuMind AI sidebar, user profile card, and return selected page."""
     if "current_page" not in st.session_state:
         st.session_state["current_page"] = "Dashboard"
 
@@ -51,18 +53,30 @@ def render_sidebar(settings: Settings, db: object, user_email: str = "") -> str:
         )
 
         if user_email:
+            initials = (user_email[:2] if len(user_email) >= 2 else user_email[:1]).upper()
             st.markdown(
-                f"<div style='font-size:0.82rem; color:#1E3A8A; margin-bottom:0.5rem;'>"
-                f"Signed in as <strong>{html.escape(user_email)}</strong></div>",
+                f"""
+                <div class="dm-user-pill">
+                    <div class="dm-user-avatar">{html.escape(initials)}</div>
+                    <div class="dm-user-meta">
+                        <div class="dm-user-label">Private Account</div>
+                        <div class="dm-user-email" title="{html.escape(user_email)}">{html.escape(user_email)}</div>
+                    </div>
+                </div>
+                """,
                 unsafe_allow_html=True,
             )
-            if st.button("🚪 Sign Out", use_container_width=True):
+            if st.button("🚪 Sign Out", width="stretch"):
                 if settings.has_supabase_config:
-                    AuthService(settings.supabase_url, settings.supabase_key).sign_out(
+                    AuthService(
+                        settings.supabase_url,
+                        settings.supabase_key,
+                        redirect_url=settings.auth_redirect_url,
+                    ).sign_out(
                         st.session_state.get("auth_access_token", ""),
                         st.session_state.get("auth_refresh_token", ""),
                     )
-                clear_auth_session()
+                clear_auth_session(clear_cookie=True)
                 st.rerun()
             st.divider()
 

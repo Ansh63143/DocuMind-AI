@@ -14,6 +14,8 @@ from database.models import (
     ChatMessageRecord,
     DocumentChunkRecord,
     DocumentRecord,
+    FlashcardRecord,
+    FlashcardSetRecord,
     QuizQuestionRecord,
 )
 
@@ -485,6 +487,262 @@ class SupabaseDatabaseManager:
         except Exception as exc:
             _log_db_error("list_assessment_results", self.user_id, exc)
             raise DatabaseError("Failed to load assessment results from Supabase.") from exc
+
+    # ------------------------------------------------------------------
+    # Flashcard Set & Card Operations
+    # ------------------------------------------------------------------
+    def save_flashcard_set(
+        self,
+        flashcard_set: FlashcardSetRecord,
+        cards: list[FlashcardRecord],
+    ) -> None:
+        """Persist a flashcard set and its cards owned by the signed-in user."""
+        title = (flashcard_set.title or "").strip()
+        if not title:
+            raise ValueError("Flashcard set title cannot be empty.")
+        if not cards:
+            raise ValueError("Cannot save an empty flashcard set.")
+
+        now = flashcard_set.created_at or _utc_now_iso()
+        set_payload = {
+            "id": flashcard_set.id,
+            "user_id": self.user_id,
+            "document_id": flashcard_set.document_id,
+            "title": title,
+            "difficulty": flashcard_set.difficulty,
+            "card_count": len(cards),
+            "created_at": now,
+            "updated_at": flashcard_set.updated_at or now,
+        }
+        try:
+            self.client.table("flashcard_sets").insert(set_payload).execute()
+        except Exception as exc:
+            _log_db_error("save_flashcard_set", self.user_id, exc)
+            raise DatabaseError("Failed to save flashcard set to Supabase.") from exc
+
+        try:
+            card_payloads = [
+                {
+                    "id": c.id,
+                    "user_id": self.user_id,
+                    "set_id": flashcard_set.id,
+                    "document_id": flashcard_set.document_id,
+                    "card_index": c.card_index,
+                    "question": c.question,
+                    "answer": c.answer,
+                    "source_page": c.source_page,
+                    "status": c.status if c.status in ("unreviewed", "known", "revision") else "unreviewed",
+                    "created_at": c.created_at or now,
+                    "updated_at": c.updated_at or now,
+                }
+                for c in cards
+            ]
+            batch_size = 200
+            for idx in range(0, len(card_payloads), batch_size):
+                self.client.table("flashcards").insert(
+                    card_payloads[idx : idx + batch_size]
+                ).execute()
+        except Exception as exc:
+            _log_db_error("save_flashcards", self.user_id, exc)
+            try:
+                self.client.table("flashcard_sets").delete().eq("id", flashcard_set.id).eq("user_id", self.user_id).execute()
+            except Exception:
+                pass
+            raise DatabaseError("Failed to save flashcards to Supabase.") from exc
+
+    def get_flashcard_set(self, set_id: str) -> FlashcardSetRecord | None:
+        """Return a flashcard set owned by the current user, or None."""
+        try:
+            resp = (
+                self.client.table("flashcard_sets")
+                .select("*")
+                .eq("id", set_id)
+                .eq("user_id", self.user_id)
+                .limit(1)
+                .execute()
+            )
+            rows = resp.data or []
+            if not rows:
+                return None
+            row = rows[0]
+            return FlashcardSetRecord(
+                id=str(row["id"]),
+                document_id=str(row["document_id"]),
+                title=row["title"],
+                difficulty=row["difficulty"],
+                card_count=int(row["card_count"]),
+                created_at=_format_display_ts(row.get("created_at")),
+                updated_at=_format_display_ts(row.get("updated_at")),
+                user_id=str(row.get("user_id", self.user_id)),
+            )
+        except Exception as exc:
+            _log_db_error("get_flashcard_set", self.user_id, exc)
+            raise DatabaseError("Failed to load flashcard set from Supabase.") from exc
+
+    def list_flashcard_sets(self) -> list[dict[str, Any]]:
+        """Return all user-owned flashcard sets enriched with document name and study progress."""
+        try:
+            docs = {d.id: d.original_name for d in self.list_documents()}
+            sets_resp = (
+                self.client.table("flashcard_sets")
+                .select("*")
+                .eq("user_id", self.user_id)
+                .order("created_at", desc=True)
+                .order("id", desc=True)
+                .execute()
+            )
+            set_rows = sets_resp.data or []
+            if not set_rows:
+                return []
+
+            cards_resp = (
+                self.client.table("flashcards")
+                .select("set_id, status")
+                .eq("user_id", self.user_id)
+                .execute()
+            )
+            counts_by_set: dict[str, dict[str, int]] = {}
+            for c_row in (cards_resp.data or []):
+                sid = str(c_row["set_id"])
+                bucket = counts_by_set.setdefault(sid, {"total": 0, "known": 0, "revision": 0})
+                bucket["total"] += 1
+                status = c_row.get("status")
+                if status == "known":
+                    bucket["known"] += 1
+                elif status == "revision":
+                    bucket["revision"] += 1
+
+            results: list[dict[str, Any]] = []
+            for row in set_rows:
+                sid = str(row["id"])
+                doc_id = str(row["document_id"])
+                stats = counts_by_set.get(sid, {})
+                total = stats.get("total", int(row["card_count"]))
+                known = stats.get("known", 0)
+                revision = stats.get("revision", 0)
+                unreviewed = max(0, total - known - revision)
+                completion = round(((known + revision) / total) * 100.0, 1) if total > 0 else 0.0
+                mastery = round((known / total) * 100.0, 1) if total > 0 else 0.0
+                results.append(
+                    {
+                        "id": sid,
+                        "document_id": doc_id,
+                        "document_name": docs.get(doc_id, "Document"),
+                        "title": row["title"],
+                        "difficulty": row["difficulty"],
+                        "card_count": total,
+                        "known_count": known,
+                        "revision_count": revision,
+                        "unreviewed_count": unreviewed,
+                        "completion_percentage": completion,
+                        "mastery_percentage": mastery,
+                        "created_at": _format_display_ts(row.get("created_at")),
+                        "updated_at": _format_display_ts(row.get("updated_at")),
+                    }
+                )
+            return results
+        except DatabaseError:
+            raise
+        except Exception as exc:
+            _log_db_error("list_flashcard_sets", self.user_id, exc)
+            raise DatabaseError("Failed to load flashcard sets from Supabase.") from exc
+
+    def get_flashcards_for_set(self, set_id: str) -> list[FlashcardRecord]:
+        """Return ordered flashcards belonging to a user-owned flashcard set."""
+        try:
+            resp = (
+                self.client.table("flashcards")
+                .select("*")
+                .eq("set_id", set_id)
+                .eq("user_id", self.user_id)
+                .order("card_index", desc=False)
+                .order("id", desc=False)
+                .execute()
+            )
+            return [
+                FlashcardRecord(
+                    id=str(row["id"]),
+                    set_id=str(row["set_id"]),
+                    document_id=str(row["document_id"]),
+                    card_index=int(row["card_index"]),
+                    question=row["question"],
+                    answer=row["answer"],
+                    source_page=row.get("source_page"),
+                    status=row.get("status") or "unreviewed",
+                    created_at=_format_display_ts(row.get("created_at")),
+                    updated_at=_format_display_ts(row.get("updated_at")),
+                    user_id=str(row.get("user_id", self.user_id)),
+                )
+                for row in (resp.data or [])
+            ]
+        except Exception as exc:
+            _log_db_error("get_flashcards_for_set", self.user_id, exc)
+            raise DatabaseError("Failed to load flashcards from Supabase.") from exc
+
+    def rename_flashcard_set(self, set_id: str, new_title: str) -> bool:
+        """Rename a user-owned flashcard set."""
+        cleaned = (new_title or "").strip()
+        if not cleaned:
+            raise ValueError("Flashcard set title cannot be empty.")
+        try:
+            resp = (
+                self.client.table("flashcard_sets")
+                .update({"title": cleaned, "updated_at": _utc_now_iso()})
+                .eq("id", set_id)
+                .eq("user_id", self.user_id)
+                .execute()
+            )
+            return len(resp.data or []) > 0
+        except Exception as exc:
+            _log_db_error("rename_flashcard_set", self.user_id, exc)
+            raise DatabaseError("Failed to rename flashcard set in Supabase.") from exc
+
+    def delete_flashcard_set(self, set_id: str) -> bool:
+        """Delete a user-owned flashcard set (cascading its flashcards)."""
+        try:
+            resp = (
+                self.client.table("flashcard_sets")
+                .delete()
+                .eq("id", set_id)
+                .eq("user_id", self.user_id)
+                .execute()
+            )
+            return len(resp.data or []) > 0
+        except Exception as exc:
+            _log_db_error("delete_flashcard_set", self.user_id, exc)
+            raise DatabaseError("Failed to delete flashcard set from Supabase.") from exc
+
+    def update_flashcard_status(self, card_id: str, status: str) -> bool:
+        """Update study status ('unreviewed', 'known', or 'revision') for a user-owned card."""
+        if status not in ("unreviewed", "known", "revision"):
+            raise ValueError("Flashcard status must be 'unreviewed', 'known', or 'revision'.")
+        try:
+            resp = (
+                self.client.table("flashcards")
+                .update({"status": status, "updated_at": _utc_now_iso()})
+                .eq("id", card_id)
+                .eq("user_id", self.user_id)
+                .execute()
+            )
+            return len(resp.data or []) > 0
+        except Exception as exc:
+            _log_db_error("update_flashcard_status", self.user_id, exc)
+            raise DatabaseError("Failed to update flashcard study status in Supabase.") from exc
+
+    def reset_flashcard_set_progress(self, set_id: str) -> bool:
+        """Reset all flashcards in a user-owned set back to 'unreviewed'."""
+        try:
+            resp = (
+                self.client.table("flashcards")
+                .update({"status": "unreviewed", "updated_at": _utc_now_iso()})
+                .eq("set_id", set_id)
+                .eq("user_id", self.user_id)
+                .execute()
+            )
+            return len(resp.data or []) > 0
+        except Exception as exc:
+            _log_db_error("reset_flashcard_set_progress", self.user_id, exc)
+            raise DatabaseError("Failed to reset flashcard progress in Supabase.") from exc
 
     # ------------------------------------------------------------------
     # Dashboard & Health Metrics

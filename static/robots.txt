@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Disallow: /?page=Dashboard
+Disallow: /?page=Upload
+Disallow: /?page=Library
+Disallow: /?page=Assistant
+Disallow: /?page=Summary
+Disallow: /?page=Quiz
+Disallow: /?page=Results
+Disallow: /?page=Settings
+
+Sitemap: https://documind-aipowered.streamlit.app/app/static/sitemap.xml

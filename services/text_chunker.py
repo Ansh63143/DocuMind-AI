@@ -61,11 +61,17 @@ def chunk_document_pages(
         while start < text_length:
             end = min(start + chunk_size, text_length)
 
-            # Prefer breaking on whitespace so words are not split awkwardly
+            # Prefer natural semantic boundaries (paragraph -> newline -> sentence -> whitespace)
             if end < text_length:
-                split_pos = text.rfind(" ", start + chunk_size // 2, end)
+                min_split = start + chunk_size // 2
+                split_pos = -1
+                for sep in ("\n\n", "\n", ". ", "? ", "! ", " "):
+                    candidate = text.rfind(sep, min_split, end)
+                    if candidate > start:
+                        split_pos = candidate + (len(sep) if sep in (". ", "? ", "! ") else 0)
+                        break
                 if split_pos > start:
-                    end = split_pos
+                    end = min(split_pos, text_length)
 
             segment = text[start:end].strip()
             if segment:

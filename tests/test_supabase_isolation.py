@@ -14,7 +14,13 @@ import pytest
 from config import settings as settings_module
 from database.db import DatabaseError, DatabaseManager
 from database.migrate_sqlite_to_supabase import migrate_sqlite_to_supabase
-from database.models import DocumentChunkRecord, DocumentRecord, QuizQuestionRecord
+from database.models import (
+    DocumentChunkRecord,
+    DocumentRecord,
+    FlashcardRecord,
+    FlashcardSetRecord,
+    QuizQuestionRecord,
+)
 from database.supabase_db import SupabaseDatabaseManager, _redact_secrets
 from services.auth_service import AuthError, AuthService, is_token_expired
 
@@ -38,6 +44,11 @@ class _InMemoryTableQuery:
 
     def insert(self, payload: object) -> "_InMemoryTableQuery":
         self._op = "insert"
+        self._payload = payload
+        return self
+
+    def update(self, payload: dict) -> "_InMemoryTableQuery":
+        self._op = "update"
         self._payload = payload
         return self
 
@@ -80,18 +91,47 @@ class _InMemoryTableQuery:
                     )
                     if not owns_parent:
                         raise PermissionError("RLS violation: user does not own parent document")
+                if self._table_name == "flashcards":
+                    set_id = row.get("set_id")
+                    owns_set = any(
+                        s["id"] == set_id and s["user_id"] == self._active_uid
+                        for s in self._store.get("flashcard_sets", [])
+                    )
+                    if not owns_set:
+                        raise PermissionError("RLS violation: user does not own parent flashcard_set")
                 rows.append(row)
                 inserted.append(row)
             return SimpleNamespace(data=inserted)
 
+        if self._op == "update":
+            updated = []
+            for row in rows:
+                if self._rls_visible(row) and all(row.get(c) == v for c, v in self._filters):
+                    candidate = {**row, **dict(self._payload or {})}
+                    if str(candidate.get("user_id")) != self._active_uid:
+                        raise PermissionError("RLS violation: user_id != auth.uid()")
+                    row.update(dict(self._payload or {}))
+                    updated.append(dict(row))
+            return SimpleNamespace(data=updated)
+
         if self._op == "delete":
             kept, deleted = [], []
+            deleted_ids: set[str] = set()
             for row in rows:
                 if self._rls_visible(row) and all(row.get(c) == v for c, v in self._filters):
                     deleted.append(row)
+                    if "id" in row:
+                        deleted_ids.add(str(row["id"]))
                 else:
                     kept.append(row)
             self._store[self._table_name] = kept
+            # Simulate ON DELETE CASCADE from flashcard_sets -> flashcards
+            if self._table_name == "flashcard_sets" and deleted_ids:
+                self._store["flashcards"] = [
+                    fc
+                    for fc in self._store.get("flashcards", [])
+                    if str(fc.get("set_id")) not in deleted_ids
+                ]
             return SimpleNamespace(data=deleted)
 
         matched = [
@@ -152,11 +192,19 @@ class _FakeRLSSupabaseClient:
 
 
 def test_schema_sql_enforces_rls_on_all_tables_and_private_storage() -> None:
-    """Verify database/schema.sql defines RLS and policies for all 5 tables and private storage."""
+    """Verify database/schema.sql defines RLS and policies for all 7 tables and private storage."""
     schema_path = Path(__file__).resolve().parent.parent / "database" / "schema.sql"
     sql = schema_path.read_text(encoding="utf-8")
 
-    for table in ("documents", "document_chunks", "chat_history", "quiz_questions", "assessment_results"):
+    for table in (
+        "documents",
+        "document_chunks",
+        "chat_history",
+        "quiz_questions",
+        "assessment_results",
+        "flashcard_sets",
+        "flashcards",
+    ):
         assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;" in sql
         assert f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY;" in sql
         assert f"REVOKE ALL ON public.{table} FROM anon;" in sql
@@ -166,6 +214,144 @@ def test_schema_sql_enforces_rls_on_all_tables_and_private_storage() -> None:
     assert "CONSTRAINT uq_documents_user_hash UNIQUE (user_id, file_hash)" in sql
     assert "VALUES ('documents-private', 'documents-private', false)" in sql
     assert "(storage.foldername(name))[1] = auth.uid()::text" in sql
+
+
+def test_flashcards_migration_sql_enforces_rls_and_grants() -> None:
+    """Verify standalone flashcards_migration.sql enforces strict RLS, grants, and policies."""
+    mig_path = Path(__file__).resolve().parent.parent / "database" / "flashcards_migration.sql"
+    sql = mig_path.read_text(encoding="utf-8")
+
+    for table in ("flashcard_sets", "flashcards"):
+        assert f"CREATE TABLE IF NOT EXISTS public.{table}" in sql
+        assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;" in sql
+        assert f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY;" in sql
+        assert f"REVOKE ALL ON public.{table} FROM anon;" in sql
+        assert f"GRANT SELECT, INSERT, UPDATE, DELETE ON public.{table} TO authenticated;" in sql
+
+    for policy in (
+        "flashcard_sets_select_own",
+        "flashcard_sets_insert_own",
+        "flashcard_sets_update_own",
+        "flashcard_sets_delete_own",
+        "flashcards_select_own",
+        "flashcards_insert_own",
+        "flashcards_update_own",
+        "flashcards_delete_own",
+    ):
+        assert f"CREATE POLICY {policy} ON public." in sql
+
+
+def test_user_a_flashcards_isolated_from_user_b() -> None:
+    """Verify User B cannot view, rename, update, reset, delete, or inject into User A's flashcards."""
+    shared_db: dict[str, list[dict]] = {}
+    shared_storage: dict[str, bytes] = {}
+
+    user_a_id = str(uuid.uuid4())
+    user_b_id = str(uuid.uuid4())
+
+    repo_a = SupabaseDatabaseManager(
+        client=_FakeRLSSupabaseClient(shared_db, shared_storage, active_uid=user_a_id),
+        user_id=user_a_id,
+    )
+    repo_b = SupabaseDatabaseManager(
+        client=_FakeRLSSupabaseClient(shared_db, shared_storage, active_uid=user_b_id),
+        user_id=user_b_id,
+    )
+
+    doc_a_id = str(uuid.uuid4())
+    repo_a.save_document_with_chunks(
+        DocumentRecord(
+            id=doc_a_id,
+            filename="notes_a.pdf",
+            original_name="notes_a.pdf",
+            file_hash="fc_hash_a",
+            file_size_bytes=128,
+            page_count=3,
+            chunk_count=1,
+            storage_path=f"{user_a_id}/notes_a.pdf",
+            user_id=user_a_id,
+        ),
+        [
+            DocumentChunkRecord(
+                id=str(uuid.uuid4()),
+                document_id=doc_a_id,
+                chunk_index=0,
+                page_number=1,
+                content="User A private study notes.",
+                char_count=27,
+                user_id=user_a_id,
+            )
+        ],
+    )
+
+    set_a_id = str(uuid.uuid4())
+    card_a_id = str(uuid.uuid4())
+    repo_a.save_flashcard_set(
+        FlashcardSetRecord(
+            id=set_a_id,
+            document_id=doc_a_id,
+            title="User A Private Deck",
+            difficulty="Medium",
+            card_count=1,
+            user_id=user_a_id,
+        ),
+        [
+            FlashcardRecord(
+                id=card_a_id,
+                set_id=set_a_id,
+                document_id=doc_a_id,
+                card_index=0,
+                question="What is in User A notes?",
+                answer="Private study notes.",
+                source_page=1,
+                user_id=user_a_id,
+            )
+        ],
+    )
+
+    # User A can read and study their deck
+    assert len(repo_a.list_flashcard_sets()) == 1
+    assert repo_a.get_flashcard_set(set_a_id) is not None
+    assert len(repo_a.get_flashcards_for_set(set_a_id)) == 1
+
+    # User B has zero visibility and cannot mutate User A's deck or cards
+    assert repo_b.list_flashcard_sets() == []
+    assert repo_b.get_flashcard_set(set_a_id) is None
+    assert repo_b.get_flashcards_for_set(set_a_id) == []
+    assert repo_b.rename_flashcard_set(set_a_id, "Hijacked Title") is False
+    assert repo_b.update_flashcard_status(card_a_id, "known") is False
+    assert repo_b.reset_flashcard_set_progress(set_a_id) is False
+    assert repo_b.delete_flashcard_set(set_a_id) is False
+
+    # User B cannot insert a flashcard set linked to User A's document_id
+    with pytest.raises(DatabaseError):
+        repo_b.save_flashcard_set(
+            FlashcardSetRecord(
+                id=str(uuid.uuid4()),
+                document_id=doc_a_id,
+                title="Cross-tenant Deck",
+                difficulty="Easy",
+                card_count=1,
+                user_id=user_b_id,
+            ),
+            [
+                FlashcardRecord(
+                    id=str(uuid.uuid4()),
+                    set_id="any",
+                    document_id=doc_a_id,
+                    card_index=0,
+                    question="Q?",
+                    answer="A.",
+                    user_id=user_b_id,
+                )
+            ],
+        )
+
+    # Verify User A's deck remains intact and untouched
+    a_set = repo_a.get_flashcard_set(set_a_id)
+    assert a_set is not None
+    assert a_set.title == "User A Private Deck"
+    assert repo_a.get_flashcards_for_set(set_a_id)[0].status == "unreviewed"
 
 
 def test_user_a_cannot_access_user_b_data_or_private_pdf() -> None:
@@ -437,6 +623,87 @@ def test_anon_isolation_check_accepts_42501_and_empty_rows() -> None:
     _assert_anon_cannot_read_document(_EmptyData(), "doc-1")
     with pytest.raises(AssertionError):
         _assert_anon_cannot_read_document(_LeakedData(), "doc-1")
+
+
+def test_signup_error_mapping_and_redirect_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify AuthService maps Supabase signup errors clearly and passes email_redirect_to."""
+    captured_payloads: list[dict] = []
+
+    class _FakeAuthClient:
+        def __init__(self, behavior: object) -> None:
+            self._behavior = behavior
+
+        def sign_up(self, payload: dict) -> object:
+            captured_payloads.append(payload)
+            if isinstance(self._behavior, Exception):
+                raise self._behavior
+            return self._behavior
+
+    auth = AuthService(
+        "https://example.supabase.co",
+        "sb_publishable_test",
+        redirect_url="https://documind-aipowered.streamlit.app/",
+    )
+
+    # 1. Duplicate email obfuscated by Supabase (empty identities)
+    monkeypatch.setattr(
+        auth,
+        "create_anon_client",
+        lambda: SimpleNamespace(
+            auth=_FakeAuthClient(SimpleNamespace(user=SimpleNamespace(id="u1", identities=[]), session=None))
+        ),
+    )
+    with pytest.raises(AuthError, match="already exist"):
+        auth.sign_up("dup@example.com", "Password123!")
+    assert captured_payloads[-1]["options"] == {"email_redirect_to": "https://documind-aipowered.streamlit.app/"}
+
+    # 2. Email send rate limit (429 over_email_send_rate_limit)
+    class _RateLimitErr(Exception):
+        code = "over_email_send_rate_limit"
+        status = 429
+        message = "email rate limit exceeded"
+
+    monkeypatch.setattr(
+        auth,
+        "create_anon_client",
+        lambda: SimpleNamespace(auth=_FakeAuthClient(_RateLimitErr("email rate limit exceeded"))),
+    )
+    with pytest.raises(AuthError, match="Custom SMTP"):
+        auth.sign_up("new@example.com", "Password123!")
+
+    # 3. Successful pending-confirmation signup
+    monkeypatch.setattr(
+        auth,
+        "create_anon_client",
+        lambda: SimpleNamespace(
+            auth=_FakeAuthClient(
+                SimpleNamespace(
+                    user=SimpleNamespace(id="u2", identities=[{"id": "i1"}]),
+                    session=None,
+                )
+            )
+        ),
+    )
+    sess, msg = auth.sign_up("fresh@example.com", "Password123!")
+    assert sess is None
+    assert "verification link" in msg
+
+
+def test_toolbar_seo_and_no_service_role_in_repo() -> None:
+    """Verify Streamlit toolbarMode, static SEO files, and absence of service_role secrets."""
+    root = Path(__file__).resolve().parent.parent
+    config_toml = (root / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    assert 'toolbarMode = "minimal"' in config_toml
+    assert "enableStaticServing = true" in config_toml
+    assert (root / "static" / "robots.txt").exists()
+    assert (root / "static" / "sitemap.xml").exists()
+
+    for py_file in root.rglob("*.py"):
+        if ".venv" in py_file.parts or "tests" in py_file.parts:
+            continue
+        text = py_file.read_text(encoding="utf-8")
+        assert "sb_secret_" not in text
+        assert "service_role" not in text
 
 
 @pytest.mark.skipif(

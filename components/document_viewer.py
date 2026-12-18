@@ -59,9 +59,9 @@ def render_upload_page(settings: Settings, db: Any) -> None:
             }
             for f in uploaded_files
         ]
-        st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(preview_rows), width="stretch", hide_index=True)
 
-        if st.button("⚙️ Process Documents", type="primary", use_container_width=True):
+        if st.button("⚙️ Process Documents", type="primary", width="stretch"):
             is_supabase = isinstance(db, SupabaseDatabaseManager)
             if not is_supabase:
                 settings.uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -185,6 +185,24 @@ def render_document_library_page(db: Any) -> None:
         st.info("Your library is empty. Upload a PDF from **Upload Documents** to get started.")
         return
 
+    search_query = st.text_input(
+        "Filter documents",
+        placeholder="Search by file name or title...",
+        key="library_search_query",
+    ).strip().lower()
+
+    if search_query:
+        filtered_docs = [
+            d for d in documents
+            if search_query in d.original_name.lower() or search_query in (d.title or "").lower()
+        ]
+    else:
+        filtered_docs = documents
+
+    if not filtered_docs:
+        st.warning("No documents match your search filter.")
+        return
+
     summary_df = pd.DataFrame(
         [
             {
@@ -195,15 +213,15 @@ def render_document_library_page(db: Any) -> None:
                 "Title": doc.title or "—",
                 "Uploaded (UTC)": doc.created_at,
             }
-            for doc in documents
+            for doc in filtered_docs
         ]
     )
-    st.dataframe(summary_df, use_container_width=True, hide_index=True)
+    st.dataframe(summary_df, width="stretch", hide_index=True)
 
     is_supabase = isinstance(db, SupabaseDatabaseManager)
 
-    st.subheader("Manage Documents")
-    for doc in documents:
+    st.subheader(f"Manage Documents ({len(filtered_docs)})")
+    for doc in filtered_docs:
         with st.expander(f"📄 {doc.original_name}  •  {doc.page_count} pages  •  {format_file_size(doc.file_size_bytes)}"):
             meta_col1, meta_col2, action_col = st.columns([2, 2, 1.2])
             with meta_col1:
@@ -216,7 +234,7 @@ def render_document_library_page(db: Any) -> None:
                 st.write(f"**Uploaded:** {doc.created_at} UTC")
             with action_col:
                 if is_supabase and doc.storage_path:
-                    if st.button("⬇️ Prepare PDF", key=f"prep_{doc.id}", use_container_width=True):
+                    if st.button("⬇️ Prepare PDF", key=f"prep_{doc.id}", width="stretch"):
                         try:
                             pdf_bytes = db.download_pdf_from_storage(doc.storage_path)
                             st.session_state[f"dl_bytes_{doc.id}"] = pdf_bytes
@@ -231,10 +249,10 @@ def render_document_library_page(db: Any) -> None:
                             file_name=doc.original_name,
                             mime="application/pdf",
                             key=f"dl_btn_{doc.id}",
-                            use_container_width=True,
+                            width="stretch",
                         )
 
-                if st.button("🗑️ Delete", key=f"del_{doc.id}", use_container_width=True):
+                if st.button("🗑️ Delete", key=f"del_{doc.id}", width="stretch"):
                     if not is_supabase and doc.upload_path:
                         file_path = Path(doc.upload_path)
                         if file_path.exists():
@@ -448,7 +466,7 @@ def render_quiz_page(settings: Settings, db: Any) -> None:
                 user_answers[q.id] = selected_opt
             st.markdown("<div style='height: 0.4rem;'></div>", unsafe_allow_html=True)
 
-        submitted = st.form_submit_button("✅ Submit Quiz", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("✅ Submit Quiz", type="primary", width="stretch")
 
     if submitted:
         if len(user_answers) < len(questions):
@@ -530,7 +548,7 @@ def render_assessment_results_page(settings: Settings, db: Any) -> None:
                     for r in results
                 ]
             )
-            st.dataframe(history_df, use_container_width=True, hide_index=True)
+            st.dataframe(history_df, width="stretch", hide_index=True)
 
             selected_idx = st.selectbox(
                 "Inspect Detailed Scorecard",
@@ -610,7 +628,7 @@ def render_assessment_results_page(settings: Settings, db: Any) -> None:
             if report.key_terminology:
                 term_df = pd.DataFrame(report.key_terminology)
                 term_df.columns = ["Term", "Document-Grounded Definition"]
-                st.dataframe(term_df, use_container_width=True, hide_index=True)
+                st.dataframe(term_df, width="stretch", hide_index=True)
 
             st.markdown("#### Learning Recommendations (AI Estimate)")
             for rec in report.learning_recommendations:
@@ -621,16 +639,29 @@ def render_assessment_results_page(settings: Settings, db: Any) -> None:
 
 
 def render_settings_page(settings: Settings, db: Any) -> None:
-    """Render Settings: model info, RAG tuning, Supabase status, and non-destructive migration."""
+    """Render Account Profile, AI model info, RAG tuning, and Supabase status."""
     st.markdown(
         """
         <div class="dm-page-header">
-            <h1>Settings &amp; System Status</h1>
-            <p>Inspect AI model configuration, tune RAG parameters, and verify database/storage status.</p>
+            <h1>Account &amp; System Settings</h1>
+            <p>Manage your private account profile, inspect AI model settings, and tune RAG parameters.</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+    user_email = st.session_state.get("auth_user_email", "")
+    user_id = st.session_state.get("auth_user_id", "")
+    if user_email or user_id:
+        st.subheader("Account Profile")
+        prof1, prof2, prof3 = st.columns(3)
+        with prof1:
+            st.metric("Signed-in Email", user_email or "Local Session")
+        with prof2:
+            st.metric("Account ID", f"{user_id[:8]}..." if user_id else "—")
+        with prof3:
+            st.metric("Isolation Mode", "Supabase RLS + Private Storage")
+        st.divider()
 
     col1, col2 = st.columns(2)
     with col1:

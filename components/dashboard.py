@@ -1,7 +1,6 @@
-"""Dashboard analytics page powered by live SQLite metrics and Pandas."""
+"""Dashboard analytics page powered by live per-user metrics and Pandas."""
 
 import html
-
 from typing import Any
 
 import pandas as pd
@@ -17,12 +16,12 @@ def _navigate_to(page_name: str) -> None:
 
 
 def render_dashboard(db: Any) -> None:
-    """Render the SaaS Dashboard with real database metrics and charts."""
+    """Render the modern SaaS Dashboard with live user metrics and charts."""
     st.markdown(
         """
         <div class="dm-page-header">
-            <h1>Welcome to DocuMind AI</h1>
-            <p>Upload PDFs, ask grounded questions via RAG, generate summaries, and test your knowledge.</p>
+            <h1>Intelligence Dashboard</h1>
+            <p>Overview of your private PDFs, RAG chunks, AI assistant activity, and assessment progress.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -33,7 +32,7 @@ def render_dashboard(db: Any) -> None:
     # KPI Row
     col1, col2, col3, col4, col5 = st.columns(5)
     kpi_items = [
-        (col1, "Documents", str(metrics["total_documents"]), "Stored PDFs"),
+        (col1, "Documents", str(metrics["total_documents"]), "Private PDFs"),
         (col2, "Pages Processed", str(metrics["total_pages"]), f"{metrics['total_chunks']} RAG chunks"),
         (col3, "Questions Asked", str(metrics["total_questions_asked"]), "AI Assistant turns"),
         (col4, "Quizzes Created", str(metrics["total_quizzes"]), f"{metrics['total_attempts']} submitted"),
@@ -58,21 +57,21 @@ def render_dashboard(db: Any) -> None:
     st.subheader("Quick Actions")
     qa1, qa2, qa3, qa4 = st.columns(4)
     with qa1:
-        if st.button("📤 Upload PDF", use_container_width=True, type="primary"):
+        if st.button("📤 Upload PDF", width="stretch", type="primary"):
             _navigate_to("Upload Documents")
     with qa2:
-        if st.button("💬 Ask AI Assistant", use_container_width=True):
+        if st.button("💬 Ask AI Assistant", width="stretch"):
             _navigate_to("AI Document Assistant")
     with qa3:
-        if st.button("📝 Summarize PDF", use_container_width=True):
+        if st.button("📝 Summarize PDF", width="stretch"):
             _navigate_to("Document Summary")
     with qa4:
-        if st.button("🎯 Generate Quiz", use_container_width=True):
+        if st.button("🎯 Generate Quiz", width="stretch"):
             _navigate_to("Generate Quiz")
 
     st.divider()
 
-    # Analytics Charts powered by Pandas and live SQLite data
+    # Analytics Charts powered by Pandas and live database data
     all_docs = db.list_documents()
     all_results = db.list_assessment_results()
 
@@ -130,7 +129,7 @@ def render_dashboard(db: Any) -> None:
                     for d in metrics["recent_documents"]
                 ]
             )
-            st.dataframe(recent_df, use_container_width=True, hide_index=True)
+            st.dataframe(recent_df, width="stretch", hide_index=True)
         else:
             st.caption("No documents uploaded yet.")
 

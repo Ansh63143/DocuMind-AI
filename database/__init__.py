@@ -6,6 +6,8 @@ from database.models import (
     ChatMessageRecord,
     DocumentChunkRecord,
     DocumentRecord,
+    FlashcardRecord,
+    FlashcardSetRecord,
     QuizQuestionRecord,
 )
 from database.supabase_db import SupabaseDatabaseManager
@@ -20,4 +22,6 @@ __all__ = [
     "ChatMessageRecord",
     "QuizQuestionRecord",
     "AssessmentResultRecord",
+    "FlashcardSetRecord",
+    "FlashcardRecord",
 ]

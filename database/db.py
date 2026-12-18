@@ -14,6 +14,8 @@ from database.models import (
     ChatMessageRecord,
     DocumentChunkRecord,
     DocumentRecord,
+    FlashcardRecord,
+    FlashcardSetRecord,
     QuizQuestionRecord,
 )
 
@@ -129,6 +131,38 @@ class DatabaseManager:
             created_at TEXT NOT NULL,
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS flashcard_sets (
+            id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            difficulty TEXT NOT NULL,
+            card_count INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_flashcard_sets_created
+            ON flashcard_sets(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS flashcards (
+            id TEXT PRIMARY KEY,
+            set_id TEXT NOT NULL,
+            document_id TEXT NOT NULL,
+            card_index INTEGER NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            source_page INTEGER,
+            status TEXT NOT NULL DEFAULT 'unreviewed' CHECK(status IN ('unreviewed', 'known', 'revision')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (set_id) REFERENCES flashcard_sets(id) ON DELETE CASCADE,
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_flashcards_set_idx
+            ON flashcards(set_id, card_index);
         """
         with self._connect() as conn:
             conn.executescript(schema_sql)
@@ -454,6 +488,205 @@ class DatabaseManager:
                 }
             )
         return results
+
+    # ------------------------------------------------------------------
+    # Flashcard Set & Card Operations
+    # ------------------------------------------------------------------
+    def save_flashcard_set(
+        self,
+        flashcard_set: FlashcardSetRecord,
+        cards: list[FlashcardRecord],
+    ) -> None:
+        """Persist a flashcard set and its cards atomically in SQLite."""
+        title = (flashcard_set.title or "").strip()
+        if not title:
+            raise ValueError("Flashcard set title cannot be empty.")
+        if not cards:
+            raise ValueError("Cannot save an empty flashcard set.")
+
+        now = _utc_now_iso()
+        set_created = flashcard_set.created_at or now
+        set_updated = flashcard_set.updated_at or set_created
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO flashcard_sets (
+                    id, document_id, title, difficulty, card_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    flashcard_set.id,
+                    flashcard_set.document_id,
+                    title,
+                    flashcard_set.difficulty,
+                    len(cards),
+                    set_created,
+                    set_updated,
+                ),
+            )
+            card_rows = [
+                (
+                    c.id,
+                    flashcard_set.id,
+                    flashcard_set.document_id,
+                    c.card_index,
+                    c.question,
+                    c.answer,
+                    c.source_page,
+                    c.status if c.status in ("unreviewed", "known", "revision") else "unreviewed",
+                    c.created_at or now,
+                    c.updated_at or now,
+                )
+                for c in cards
+            ]
+            conn.executemany(
+                """
+                INSERT INTO flashcards (
+                    id, set_id, document_id, card_index, question, answer,
+                    source_page, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                card_rows,
+            )
+
+    def get_flashcard_set(self, set_id: str) -> FlashcardSetRecord | None:
+        """Return a single flashcard set by ID, or None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM flashcard_sets WHERE id = ?;",
+                (set_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return FlashcardSetRecord(
+            id=row["id"],
+            document_id=row["document_id"],
+            title=row["title"],
+            difficulty=row["difficulty"],
+            card_count=int(row["card_count"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_flashcard_sets(self) -> list[dict[str, Any]]:
+        """Return all saved flashcard sets joined with document name and study counts."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    fs.id,
+                    fs.document_id,
+                    d.original_name AS document_name,
+                    fs.title,
+                    fs.difficulty,
+                    fs.card_count,
+                    fs.created_at,
+                    fs.updated_at,
+                    COALESCE(SUM(CASE WHEN fc.status = 'known' THEN 1 ELSE 0 END), 0) AS known_count,
+                    COALESCE(SUM(CASE WHEN fc.status = 'revision' THEN 1 ELSE 0 END), 0) AS revision_count,
+                    COUNT(fc.id) AS actual_count
+                FROM flashcard_sets fs
+                JOIN documents d ON d.id = fs.document_id
+                LEFT JOIN flashcards fc ON fc.set_id = fs.id
+                GROUP BY fs.id
+                ORDER BY fs.created_at DESC, fs.rowid DESC;
+                """
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            total = int(row["actual_count"] or row["card_count"])
+            known = int(row["known_count"] or 0)
+            revision = int(row["revision_count"] or 0)
+            unreviewed = max(0, total - known - revision)
+            completion = round(((known + revision) / total) * 100.0, 1) if total > 0 else 0.0
+            mastery = round((known / total) * 100.0, 1) if total > 0 else 0.0
+            results.append(
+                {
+                    "id": row["id"],
+                    "document_id": row["document_id"],
+                    "document_name": row["document_name"],
+                    "title": row["title"],
+                    "difficulty": row["difficulty"],
+                    "card_count": total,
+                    "known_count": known,
+                    "revision_count": revision,
+                    "unreviewed_count": unreviewed,
+                    "completion_percentage": completion,
+                    "mastery_percentage": mastery,
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                }
+            )
+        return results
+
+    def get_flashcards_for_set(self, set_id: str) -> list[FlashcardRecord]:
+        """Return ordered flashcards for a set_id."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM flashcards
+                WHERE set_id = ?
+                ORDER BY card_index ASC, rowid ASC;
+                """,
+                (set_id,),
+            ).fetchall()
+        return [
+            FlashcardRecord(
+                id=row["id"],
+                set_id=row["set_id"],
+                document_id=row["document_id"],
+                card_index=int(row["card_index"]),
+                question=row["question"],
+                answer=row["answer"],
+                source_page=row["source_page"],
+                status=row["status"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+            for row in rows
+        ]
+
+    def rename_flashcard_set(self, set_id: str, new_title: str) -> bool:
+        """Rename a flashcard set."""
+        cleaned = (new_title or "").strip()
+        if not cleaned:
+            raise ValueError("Flashcard set title cannot be empty.")
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE flashcard_sets SET title = ?, updated_at = ? WHERE id = ?;",
+                (cleaned, _utc_now_iso(), set_id),
+            )
+        return cursor.rowcount > 0
+
+    def delete_flashcard_set(self, set_id: str) -> bool:
+        """Delete a flashcard set and cascade-delete its flashcards."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM flashcard_sets WHERE id = ?;",
+                (set_id,),
+            )
+        return cursor.rowcount > 0
+
+    def update_flashcard_status(self, card_id: str, status: str) -> bool:
+        """Update the study status for a flashcard."""
+        if status not in ("unreviewed", "known", "revision"):
+            raise ValueError("Flashcard status must be 'unreviewed', 'known', or 'revision'.")
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE flashcards SET status = ?, updated_at = ? WHERE id = ?;",
+                (status, _utc_now_iso(), card_id),
+            )
+        return cursor.rowcount > 0
+
+    def reset_flashcard_set_progress(self, set_id: str) -> bool:
+        """Reset all flashcards in a set to 'unreviewed'."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE flashcards SET status = 'unreviewed', updated_at = ? WHERE set_id = ?;",
+                (_utc_now_iso(), set_id),
+            )
+        return cursor.rowcount > 0
 
     # ------------------------------------------------------------------
     # Dashboard & Health Metrics

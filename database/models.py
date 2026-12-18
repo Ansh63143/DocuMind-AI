@@ -83,3 +83,34 @@ class AssessmentResultRecord:
     answers: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = ""
     user_id: str = ""
+
+
+@dataclass
+class FlashcardSetRecord:
+    """Represents a saved AI-generated flashcard deck tied to a document and user."""
+
+    id: str
+    document_id: str
+    title: str
+    difficulty: str
+    card_count: int
+    created_at: str = ""
+    updated_at: str = ""
+    user_id: str = ""
+
+
+@dataclass
+class FlashcardRecord:
+    """Represents an individual flashcard inside a flashcard set."""
+
+    id: str
+    set_id: str
+    document_id: str
+    card_index: int
+    question: str
+    answer: str
+    source_page: int | None = None
+    status: str = "unreviewed"
+    created_at: str = ""
+    updated_at: str = ""
+    user_id: str = ""

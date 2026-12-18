@@ -11,6 +11,7 @@ from components.document_viewer import (
     render_summary_page,
     render_upload_page,
 )
+from components.flashcards import render_flashcards_page
 from components.sidebar import NAV_PAGES, render_sidebar
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "render_upload_page",
     "render_document_library_page",
     "render_summary_page",
+    "render_flashcards_page",
     "render_quiz_page",
     "render_assessment_results_page",
     "render_settings_page",
