@@ -25,6 +25,10 @@ class AuthError(Exception):
     """Raised when authentication or session validation fails."""
 
 
+class AuthConnectionError(AuthError):
+    """Raised when Supabase Auth cannot be reached due to a transient network/timeout issue."""
+
+
 @dataclass
 class AuthenticatedSession:
     """Represents a signed-in user's identity and JWT session tokens."""
@@ -174,7 +178,15 @@ class AuthService:
         except AuthError:
             raise
         except Exception as exc:
-            logger.warning("Refresh token rejected by Supabase (%s)", type(exc).__name__)
+            code, status, msg = _extract_auth_error_details(exc)
+            if isinstance(exc, (OSError, TimeoutError, ConnectionError)) or any(
+                tok in msg for tok in ("timed out", "timeout", "connect", "getaddrinfo", "network")
+            ):
+                logger.warning("Transient network failure refreshing session (%s)", type(exc).__name__)
+                raise AuthConnectionError(
+                    "Unable to reach authentication server. Please check your connection and reload."
+                ) from exc
+            logger.warning("Refresh token rejected by Supabase (type=%s, code=%s, status=%s)", type(exc).__name__, code, status)
             raise AuthError("Your session has expired. Please sign in again.") from exc
 
     def restore_session(

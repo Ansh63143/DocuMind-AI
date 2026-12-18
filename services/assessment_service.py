@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from database.models import DocumentChunkRecord
 from services.gemini_service import GeminiService
-from services.quiz_service import _select_representative_chunks
+from utils.helpers import select_representative_chunks as _select_representative_chunks
 
 
 class TerminologyItem(BaseModel):

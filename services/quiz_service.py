@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from database.models import AssessmentResultRecord, DocumentChunkRecord, QuizQuestionRecord
 from services.gemini_service import GeminiError, GeminiService
+from utils.helpers import select_representative_chunks as _select_representative_chunks
 
 
 class GeneratedMCQ(BaseModel):
@@ -53,33 +54,6 @@ Rules:
 3. Every question must have 4 plausible, distinct options and exactly 1 correct answer that matches one of the options verbatim.
 4. Avoid duplicate or near-duplicate questions.
 5. Include the supporting 1-based source_page number from the [Page X] tags."""
-
-
-def _select_representative_chunks(
-    chunks: list[DocumentChunkRecord],
-    max_chars: int = 10000,
-) -> str:
-    """Sample chunks evenly across the document up to max_chars."""
-    if not chunks:
-        return ""
-
-    total_chars = sum(len(c.content) for c in chunks)
-    if total_chars <= max_chars:
-        selected = chunks
-    else:
-        # Evenly sample across the document so early, middle, and late pages are represented
-        step = max(1, len(chunks) // 12)
-        selected = chunks[::step]
-
-    parts: list[str] = []
-    running = 0
-    for chunk in selected:
-        entry = f"[Page {chunk.page_number}]\n{chunk.content}"
-        if parts and running + len(entry) > max_chars:
-            break
-        parts.append(entry)
-        running += len(entry)
-    return "\n\n".join(parts)
 
 
 def evaluate_quiz_submission(

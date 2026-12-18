@@ -40,3 +40,29 @@ def format_page_references(pages: list[int]) -> str:
     if not unique_pages:
         return "No page references"
     return ", ".join(f"Page {p}" for p in unique_pages)
+
+
+def select_representative_chunks(
+    chunks: list,
+    max_chars: int = 10000,
+) -> str:
+    """Sample document chunks evenly across a document up to max_chars."""
+    if not chunks:
+        return ""
+
+    total_chars = sum(len(c.content) for c in chunks)
+    if total_chars <= max_chars:
+        selected = chunks
+    else:
+        step = max(1, len(chunks) // 12)
+        selected = chunks[::step]
+
+    parts: list[str] = []
+    running = 0
+    for chunk in selected:
+        entry = f"[Page {chunk.page_number}]\n{chunk.content}"
+        if parts and running + len(entry) > max_chars:
+            break
+        parts.append(entry)
+        running += len(entry)
+    return "\n\n".join(parts)

@@ -11,8 +11,21 @@ import pytest
 
 import app as app_module
 from config.settings import Settings
-from services.auth_service import AuthError, AuthService, AuthenticatedSession, get_token_subject
-from services.session_persistence import SessionCookieManager
+from services.auth_service import (
+    AuthConnectionError,
+    AuthError,
+    AuthService,
+    AuthenticatedSession,
+    get_token_subject,
+)
+from services.session_persistence import (
+    AUTH_COOKIE_NAME,
+    SessionCookieManager,
+    _COOKIE_SYNC_JS,
+    _normalize_cookie_value,
+    read_browser_auth_cookie,
+    sync_browser_auth_cookie,
+)
 
 
 def _make_jwt(sub: str, exp_offset_seconds: int) -> str:
@@ -313,3 +326,112 @@ with patch(
     assert at.session_state["auth_user_id"] == uid
     assert at.session_state["auth_remember_me"] is True
     assert at.session_state["_auth_cookie_action"] == "set"
+
+
+def test_percent_encoded_cookie_normalization_and_iframe_samesite() -> None:
+    """Verify Starlette-style %3D cookie values unseal cleanly and JS handles iframe SameSite."""
+    uid = str(uuid.uuid4())
+    mgr = SessionCookieManager(secret_material="test-secret-material-3", remember_me_ttl_days=7)
+    sess = AuthenticatedSession(
+        user_id=uid,
+        email="carol@example.com",
+        access_token=_make_jwt(uid, 3600),
+        refresh_token="rt-carol",
+    )
+    sealed = mgr.seal(sess, remember_me=True)
+    # Simulate Starlette cookie_parser receiving percent-encoded '=' (%3D) and quotes
+    percent_encoded = '"' + sealed.replace("=", "%3D") + '"'
+    assert _normalize_cookie_value(percent_encoded) == sealed
+
+    unsealed = mgr.unseal(percent_encoded)
+    assert unsealed is not None
+    assert unsealed.user_id == uid
+    assert unsealed.email == "carol@example.com"
+
+    # Verify JS handles embedded HTTPS (SameSite=None; Secure) and avoids encodeURIComponent on token value
+    assert "SameSite=None; Secure" in _COOKIE_SYNC_JS
+    assert "encodeURIComponent(data.value)" not in _COOKIE_SYNC_JS
+    assert 'setTriggerValue("synced"' in _COOKIE_SYNC_JS
+
+
+def test_read_browser_auth_cookie_decodes_st_context_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify read_browser_auth_cookie reads and URL-decodes from st.context.cookies."""
+    import streamlit as st
+
+    fake_ctx = SimpleNamespace(cookies={AUTH_COOKIE_NAME: "gAAAAAB_test%3D%3D"})
+    monkeypatch.setattr(st, "context", fake_ctx, raising=False)
+    assert read_browser_auth_cookie() == "gAAAAAB_test=="
+
+
+def test_transient_connection_error_does_not_clear_valid_cookie(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify temporary disconnection during restore does not wipe a valid saved cookie."""
+    import streamlit as st
+
+    fake_state: dict = {}
+    monkeypatch.setattr(st, "session_state", fake_state)
+    settings = _make_test_settings(tmp_path)
+
+    uid = str(uuid.uuid4())
+    mgr = SessionCookieManager(
+        secret_material=settings.effective_session_secret,
+        remember_me_ttl_days=settings.session_ttl_days,
+    )
+    sealed = mgr.seal(
+        AuthenticatedSession(
+            user_id=uid,
+            email="dave@example.com",
+            access_token=_make_jwt(uid, 3600),
+            refresh_token="rt-dave",
+        ),
+        remember_me=True,
+    )
+    monkeypatch.setattr(app_module, "read_browser_auth_cookie", lambda: sealed)
+
+    def _raise_conn(*_args, **_kwargs):
+        raise AuthConnectionError("Temporary network outage")
+
+    monkeypatch.setattr(AuthService, "restore_session", _raise_conn)
+    assert app_module._try_restore_persisted_session(settings) is False
+    assert fake_state.get("_auth_cookie_action") != "clear"
+    assert "Temporary network outage" in fake_state.get("_auth_restore_notice", "")
+
+
+def test_cookie_write_sync_runs_in_streamlit_apptest(tmp_path: Path) -> None:
+    """Verify sync_browser_auth_cookie executes cleanly inside Streamlit AppTest across reruns."""
+    from streamlit.testing.v1 import AppTest
+
+    documind_root = str(Path(__file__).resolve().parent.parent)
+    uid = str(uuid.uuid4())
+    jwt_at = _make_jwt(uid, 3600)
+    script_path = tmp_path / "cookie_sync_harness.py"
+    script_path.write_text(
+        f"""
+import sys
+sys.path.insert(0, r"{documind_root}")
+import streamlit as st
+from services.auth_service import AuthenticatedSession
+from services.session_persistence import SessionCookieManager, sync_browser_auth_cookie
+
+mgr = SessionCookieManager(secret_material="apptest-cookie-secret", remember_me_ttl_days=7)
+sealed = mgr.seal(
+    AuthenticatedSession(
+        user_id="{uid}",
+        email="sync@example.com",
+        access_token="{jwt_at}",
+        refresh_token="rt-sync",
+    ),
+    remember_me=True,
+)
+sync_browser_auth_cookie("set", value=sealed, max_age_seconds=604800, use_iframe_fallback=True)
+st.write("ok")
+""",
+        encoding="utf-8",
+    )
+    at = AppTest.from_file(str(script_path), default_timeout=15)
+    at.run()
+    assert not at.exception
+    at.run()
+    assert not at.exception

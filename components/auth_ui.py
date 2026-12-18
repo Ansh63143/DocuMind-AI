@@ -52,6 +52,8 @@ def store_auth_session(
     st.session_state["auth_refresh_token"] = auth_session.refresh_token
     st.session_state["auth_remember_me"] = bool(remember_me)
     st.session_state.pop("_suppress_cookie_restore", None)
+    st.session_state.pop("_auth_cookie_confirmed", None)
+    st.session_state.pop("_auth_cookie_write_attempts", None)
     if sync_cookie:
         st.session_state["_auth_cookie_action"] = "set"
 
@@ -68,6 +70,8 @@ def clear_auth_session(clear_cookie: bool = False) -> None:
             pass
     for key in AUTH_SESSION_KEYS:
         st.session_state.pop(key, None)
+    st.session_state.pop("_auth_cookie_confirmed", None)
+    st.session_state.pop("_auth_cookie_write_attempts", None)
     if clear_cookie:
         st.session_state["_auth_cookie_action"] = "clear"
         st.session_state["_suppress_cookie_restore"] = True
@@ -193,10 +197,19 @@ def _render_public_landing_sections() -> None:
     )
 
 
+def _on_cookie_cleared() -> None:
+    """Mark cookie clear confirmed when browser reports completion."""
+    st.session_state.pop("_auth_cookie_action", None)
+
+
 def render_auth_page(settings: Settings) -> None:
     """Render the public SaaS landing page paired with Sign In / Create Account."""
     if st.session_state.get("_auth_cookie_action") == "clear":
-        sync_browser_auth_cookie("clear")
+        sync_browser_auth_cookie(
+            "clear",
+            on_synced=_on_cookie_cleared,
+            use_iframe_fallback=True,
+        )
         st.session_state.pop("_auth_cookie_action", None)
 
     # Top brand bar

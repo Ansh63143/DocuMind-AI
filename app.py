@@ -22,7 +22,13 @@ from components import (
 from config.settings import Settings, get_settings
 from database.db import DatabaseError
 from database.supabase_db import SupabaseDatabaseManager
-from services.auth_service import AuthError, AuthService, AuthenticatedSession, is_token_expired
+from services.auth_service import (
+    AuthConnectionError,
+    AuthError,
+    AuthService,
+    AuthenticatedSession,
+    is_token_expired,
+)
 from services.session_persistence import (
     SessionCookieManager,
     read_browser_auth_cookie,
@@ -103,6 +109,9 @@ def _try_restore_persisted_session(settings: Settings) -> bool:
             sync_cookie=was_refreshed,
         )
         return True
+    except AuthConnectionError as exc:
+        st.session_state["_auth_restore_notice"] = str(exc)
+        return False
     except AuthError:
         clear_auth_session(clear_cookie=True)
         st.session_state["_auth_restore_notice"] = (
@@ -111,9 +120,20 @@ def _try_restore_persisted_session(settings: Settings) -> bool:
         return False
 
 
+def _on_auth_cookie_synced() -> None:
+    """Callback triggered when browser JS confirms encrypted cookie persistence."""
+    st.session_state["_auth_cookie_confirmed"] = True
+    st.session_state.pop("_auth_cookie_action", None)
+    st.session_state.pop("_auth_cookie_write_attempts", None)
+
+
 def _flush_pending_auth_cookie_write(settings: Settings) -> None:
     """Persist encrypted auth cookie to browser when newly signed in or tokens rotated."""
     if st.session_state.get("_auth_cookie_action") != "set":
+        return
+
+    if st.session_state.get("_auth_cookie_confirmed"):
+        st.session_state.pop("_auth_cookie_action", None)
         return
 
     uid = st.session_state.get("auth_user_id", "")
@@ -139,9 +159,27 @@ def _flush_pending_auth_cookie_write(settings: Settings) -> None:
         ),
         remember_me=remember_me,
     )
+
+    # If the browser already sent this exact cookie in request headers, sync is complete
+    if read_browser_auth_cookie() == sealed_val:
+        st.session_state["_auth_cookie_confirmed"] = True
+        st.session_state.pop("_auth_cookie_action", None)
+        st.session_state.pop("_auth_cookie_write_attempts", None)
+        return
+
+    attempts = int(st.session_state.get("_auth_cookie_write_attempts", 0)) + 1
+    st.session_state["_auth_cookie_write_attempts"] = attempts
+
     max_age = cookie_mgr.remember_me_ttl_seconds if remember_me else None
-    sync_browser_auth_cookie("set", value=sealed_val, max_age_seconds=max_age)
-    st.session_state.pop("_auth_cookie_action", None)
+    sync_browser_auth_cookie(
+        "set",
+        value=sealed_val,
+        max_age_seconds=max_age,
+        on_synced=_on_auth_cookie_synced,
+        use_iframe_fallback=True,
+    )
+    if attempts >= 3:
+        st.session_state.pop("_auth_cookie_action", None)
 
 
 def main() -> None:
