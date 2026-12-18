@@ -6,9 +6,12 @@ from typing import Any
 _EXPORT_MAP: dict[str, tuple[str, str]] = {
     "AssessmentService": ("services.assessment_service", "AssessmentService"),
     "DocumentAssessmentReport": ("services.assessment_service", "DocumentAssessmentReport"),
+    "AuthConnectionError": ("services.auth_service", "AuthConnectionError"),
     "AuthError": ("services.auth_service", "AuthError"),
     "AuthService": ("services.auth_service", "AuthService"),
     "AuthenticatedSession": ("services.auth_service", "AuthenticatedSession"),
+    "get_token_subject": ("services.auth_service", "get_token_subject"),
+    "is_token_expired": ("services.auth_service", "is_token_expired"),
     "ChunkEmbeddingCache": ("services.embedding_service", "ChunkEmbeddingCache"),
     "get_embeddings_for_chunks": ("services.embedding_service", "get_embeddings_for_chunks"),
     "get_process_embedding_cache": ("services.embedding_service", "get_process_embedding_cache"),

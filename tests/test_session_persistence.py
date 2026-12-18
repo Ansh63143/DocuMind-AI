@@ -435,3 +435,47 @@ st.write("ok")
     assert not at.exception
     at.run()
     assert not at.exception
+
+
+def test_auth_connection_error_import_inheritance_and_stale_reload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirm AuthConnectionError imports cleanly, inherits AuthError, and handles stale hot-reloads."""
+    import importlib
+    import types
+
+    from services import AuthConnectionError as PackageAuthConnectionError
+    from services.auth_service import AuthConnectionError, AuthError
+
+    assert AuthConnectionError is PackageAuthConnectionError
+    assert issubclass(AuthConnectionError, AuthError)
+    assert issubclass(AuthConnectionError, Exception)
+
+    # Verify transient network failure in refresh_session_tokens raises AuthConnectionError
+    auth = AuthService("https://example.supabase.co", "sb_publishable_test")
+
+    class _TimeoutClient:
+        def __init__(self) -> None:
+            def _raise_timeout(_rt: str):
+                raise TimeoutError("timed out connecting to Supabase")
+
+            self.auth = SimpleNamespace(refresh_session=_raise_timeout)
+
+    monkeypatch.setattr(auth, "create_anon_client", lambda: _TimeoutClient())
+    with pytest.raises(AuthConnectionError, match="Unable to reach authentication server"):
+        auth.refresh_session_tokens("rt-valid")
+
+    # Simulate stale pre-update services.auth_service in sys.modules missing AuthConnectionError
+    import sys
+
+    real_mod = sys.modules["services.auth_service"]
+    stale_mod = types.ModuleType("services.auth_service")
+    stale_mod.__file__ = real_mod.__file__
+    stale_mod.__spec__ = real_mod.__spec__
+    stale_mod.AuthError = AuthError  # type: ignore[attr-defined]
+    stale_mod.AuthService = AuthService  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "services.auth_service", stale_mod)
+
+    reloaded = importlib.reload(sys.modules["services.auth_service"])
+    assert hasattr(reloaded, "AuthConnectionError")
+    assert issubclass(reloaded.AuthConnectionError, reloaded.AuthError)

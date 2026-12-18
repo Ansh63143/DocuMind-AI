@@ -1,8 +1,17 @@
 """Main entry point for DocuMind AI multi-user Streamlit application."""
 
+import importlib
 from pathlib import Path
+import sys
 
 import streamlit as st
+
+import services.auth_service as _auth_service_mod
+
+if not hasattr(_auth_service_mod, "AuthConnectionError"):
+    _auth_service_mod = importlib.reload(_auth_service_mod)
+    if "services.session_persistence" in sys.modules:
+        importlib.reload(sys.modules["services.session_persistence"])
 
 from components import (
     clear_auth_session,

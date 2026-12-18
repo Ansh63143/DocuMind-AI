@@ -29,6 +29,16 @@ class AuthConnectionError(AuthError):
     """Raised when Supabase Auth cannot be reached due to a transient network/timeout issue."""
 
 
+__all__ = [
+    "AuthConnectionError",
+    "AuthError",
+    "AuthService",
+    "AuthenticatedSession",
+    "get_token_subject",
+    "is_token_expired",
+]
+
+
 @dataclass
 class AuthenticatedSession:
     """Represents a signed-in user's identity and JWT session tokens."""
